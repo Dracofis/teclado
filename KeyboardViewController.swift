@@ -129,8 +129,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func key(_ title: String, _ action: @escaping () -> Void) -> UIButton {
-        let button = UIButton(type: .custom)
-        button.configurationUpdateHandler = { $0.alpha = $0.isHighlighted ? 0.4 : 1 }
+        let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
         button.setTitleColor(.label, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 20)
