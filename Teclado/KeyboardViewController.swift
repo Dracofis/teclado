@@ -12,6 +12,12 @@ final class KeyboardViewController: UIInputViewController {
     private let rows = UIStackView()
 
     private var pending: DispatchWorkItem?
+    private let checker = UITextChecker()
+    private let ptLang = UITextChecker.availableLanguages.first { $0.hasPrefix("pt") } ?? "pt_BR"
+    private let suggestionBar = UIStackView()
+    private var suggestionWork: DispatchWorkItem?
+    private var lastFix: (original: String, fixed: String)?
+    private var letterKeys: [UIButton] = []
     private var source = ""       // texto que foi traduzido
     private var translated = ""
 
@@ -39,13 +45,16 @@ final class KeyboardViewController: UIInputViewController {
         rows.spacing = 6
         rows.distribution = .fillEqually
 
-        let main = UIStackView(arrangedSubviews: [bar, rows])
+        suggestionBar.distribution = .fillEqually
+        suggestionBar.heightAnchor.constraint(equalToConstant: 34).isActive = true
+
+        let main = UIStackView(arrangedSubviews: [bar, suggestionBar, rows])
         main.axis = .vertical
         main.spacing = 6
         main.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(main)
 
-        let height = view.heightAnchor.constraint(equalToConstant: 300)
+        let height = view.heightAnchor.constraint(equalToConstant: 340)
         height.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             main.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
@@ -67,6 +76,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func buildKeys() {
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        letterKeys = []
         let accents = "á à â ã é ê í ó ô õ ú"
         let layout = numbers
             ? ["1 2 3 4 5 6 7 8 9 0", "- / : ; ( ) $ & @ \"", ". , ? ! ' % + = _ #"]
@@ -74,21 +84,24 @@ final class KeyboardViewController: UIInputViewController {
 
         for (index, line) in layout.enumerated() {
             var keys = line.split(separator: " ").map { char -> UIButton in
-                let c = shift ? String(char).uppercased() : String(char)
-                return key(c) { [weak self] in
+                let base = String(char)
+                let button = key(shift ? base.uppercased() : base) { [weak self] in
                     guard let self else { return }
-                    self.type(c)
-                    if self.shift { self.shift = false; self.buildKeys() }
+                    self.type(self.shift ? base.uppercased() : base)
+                    if self.shift { self.shift = false; self.updateShift() }
                 }
+                button.accessibilityIdentifier = base
+                letterKeys.append(button)
+                return button
             }
             if index == layout.count - 1 {
                 if !numbers {
                     keys.insert(key(shift ? "⬆︎" : "⇧") { [weak self] in
-                        self?.shift.toggle(); self?.buildKeys()
+                        self?.shift.toggle(); self?.updateShift()
                     }, at: 0)
                 }
                 keys.append(key("⌫") { [weak self] in
-                    self?.textDocumentProxy.deleteBackward(); self?.schedule()
+                    self?.erase()
                 })
             }
             addRow(keys)
@@ -116,19 +129,97 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func key(_ title: String, _ action: @escaping () -> Void) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = UIButton(type: .custom)
+        button.configurationUpdateHandler = { $0.alpha = $0.isHighlighted ? 0.4 : 1 }
         button.setTitle(title, for: .normal)
         button.setTitleColor(.label, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 20)
         button.backgroundColor = .secondarySystemBackground
         button.layer.cornerRadius = 6
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        button.addAction(UIAction { _ in action() }, for: .touchDown)
         return button
     }
 
+    private func updateShift() {
+        for button in letterKeys {
+            guard let base = button.accessibilityIdentifier else { continue }
+            button.setTitle(shift ? base.uppercased() : base, for: .normal)
+        }
+    }
+
     private func type(_ text: String) {
+        lastFix = nil
+        if [" ", ".", ",", "?", "!", "\n"].contains(text) { autocorrect(then: text) }
         textDocumentProxy.insertText(text)
         schedule()
+        scheduleSuggestions()
+    }
+
+    // Apagar logo após uma correção devolve a palavra original
+    private func erase() {
+        if let fix = lastFix,
+           textDocumentProxy.documentContextBeforeInput?.hasSuffix(fix.fixed + " ") == true {
+            replace(count: fix.fixed.count + 1, with: fix.original + " ")
+        } else {
+            textDocumentProxy.deleteBackward()
+        }
+        lastFix = nil
+        schedule()
+        scheduleSuggestions()
+    }
+
+    // MARK: Corretor
+
+    private func currentWord() -> String {
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        return String(before.reversed().prefix { $0.isLetter }.reversed())
+    }
+
+    private func replace(count: Int, with text: String) {
+        for _ in 0..<count { textDocumentProxy.deleteBackward() }
+        textDocumentProxy.insertText(text)
+    }
+
+    private func corrections(for word: String) -> [String] {
+        let range = NSRange(location: 0, length: word.utf16.count)
+        let wrong = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0,
+                                                  wrap: false, language: ptLang)
+        if wrong.location == NSNotFound { return [] }
+        return checker.guesses(forWordRange: range, in: word, language: ptLang) ?? []
+    }
+
+    private func autocorrect(then separator: String) {
+        let word = currentWord()
+        // palavras curtas e nomes com maiúscula ficam como estão
+        guard word.count >= 3, word.first?.isLowercase == true,
+              let fixed = corrections(for: word).first else { return }
+        replace(count: word.count, with: fixed)
+        if separator == " " { lastFix = (word, fixed) }
+    }
+
+    private func scheduleSuggestions() {
+        suggestionWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.showSuggestions() }
+        suggestionWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private func showSuggestions() {
+        suggestionBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let word = currentWord()
+        if word.isEmpty { return }
+        let range = NSRange(location: 0, length: word.utf16.count)
+        var list = corrections(for: word)
+        list += checker.completions(forPartialWordRange: range, in: word, language: ptLang) ?? []
+        for option in list.prefix(3) {
+            suggestionBar.addArrangedSubview(key(option) { [weak self] in
+                guard let self else { return }
+                self.replace(count: self.currentWord().count, with: option + " ")
+                self.lastFix = nil
+                self.schedule()
+                self.scheduleSuggestions()
+            })
+        }
     }
 
     // MARK: Tradução
