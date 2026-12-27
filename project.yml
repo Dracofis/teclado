@@ -1,0 +1,38 @@
+name: Tradutor
+options:
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  SWIFT_VERSION: "5.0"
+targets:
+  Tradutor:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - target: Teclado
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.exemplo.tradutor
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Tradutor
+        UILaunchScreen: {}
+  Teclado:
+    type: app-extension
+    platform: iOS
+    sources: [Teclado]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.exemplo.tradutor.teclado
+    info:
+      path: Teclado/Info.plist
+      properties:
+        CFBundleDisplayName: Tradutor
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            RequestsOpenAccess: true
+            PrimaryLanguage: pt-BR
+            IsASCIICapable: false
+            PrefersRightToLeft: false
